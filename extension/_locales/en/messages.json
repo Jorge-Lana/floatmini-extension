@@ -13,5 +13,8 @@
   },
   "menuOpen": {
     "message": "Open in floating window (FloatMini)"
+  },
+  "menuFailed": {
+    "message": "FloatMini: could not open on this tab. Reload the page (F5)."
   }
 }

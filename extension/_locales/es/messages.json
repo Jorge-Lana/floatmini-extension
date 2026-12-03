@@ -13,5 +13,8 @@
   },
   "menuOpen": {
     "message": "Abrir en la ventana flotante (FloatMini)"
+  },
+  "menuFailed": {
+    "message": "FloatMini: no se pudo abrir en esta pestaña. Recarga la página (F5)."
   }
 }
