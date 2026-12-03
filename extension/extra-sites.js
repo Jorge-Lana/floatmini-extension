@@ -22,7 +22,7 @@ export const EXTRA_ORIGINS = [
 const SCRIPT_ID = 'floatmini-extra-sites';
 const OLD_SCRIPT_IDS = ['floatmini-feeds']; // 3.0.0
 
-async function grantedOrigins() {
+export async function grantedOrigins() {
   const out = [];
   for (const origin of EXTRA_ORIGINS) {
     try {
