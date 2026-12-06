@@ -13,5 +13,8 @@
   },
   "menuOpen": {
     "message": "Abrir na janela flutuante (FloatMini)"
+  },
+  "menuFailed": {
+    "message": "FloatMini: não foi possível abrir nesta aba. Recarregue a página (F5)."
   }
 }

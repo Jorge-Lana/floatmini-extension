@@ -35,7 +35,7 @@ function loadPage({ url, html, active = false, storage = {}, lang = null }) {
   let onMessage = null;
   window.chrome = {
     ...(lang ? { i18n: { getUILanguage: () => lang } } : {}),
-    runtime: { onMessage: { addListener: (fn) => (onMessage = fn) } },
+    runtime: { id: 'test-ext', onMessage: { addListener: (fn) => (onMessage = fn) } },
     storage: {
       local: {
         get: (_keys, cb) => cb({ ...store }),
@@ -46,6 +46,7 @@ function loadPage({ url, html, active = false, storage = {}, lang = null }) {
   };
 
   window.eval(source);
+  const reload = () => window.eval(source);
 
   const send = (message) =>
     new Promise((resolve) => {
@@ -53,7 +54,7 @@ function loadPage({ url, html, active = false, storage = {}, lang = null }) {
       if (!isAsync) setTimeout(() => resolve(undefined), 0);
     });
 
-  return { window, document: window.document, store, userActivation, send, close: () => window.close() };
+  return { window, document: window.document, store, userActivation, send, reload, chromeMock: window.chrome, close: () => window.close() };
 }
 
 /** Substitui as propriedades de mídia que o jsdom não implementa. */
@@ -1370,6 +1371,24 @@ test('volume: depois de mexer no controle, bolinha e preenchimento seguem o volu
   await new Promise((r) => setTimeout(r, 2100));
   assert.equal(slider.value, '25');
   assert.equal(slider.style.getPropertyValue('--fm-fill'), '25%');
+});
+
+test('carregar o script de novo com o anterior válido não duplica nada', () => {
+  const page = loadPage({ url: 'https://www.youtube.com/watch?v=1', html: '<video></video>' });
+  let listeners = 0;
+  page.chromeMock.runtime.onMessage.addListener = () => listeners++;
+  page.reload();
+  assert.equal(listeners, 0);
+});
+
+test('script órfão (contexto invalidado) se desativa e limpa a página ao receber o hello do novo', () => {
+  const page = loadPage({ url: 'https://www.youtube.com/watch?v=1', html: '<video></video>' });
+  const toast = page.document.createElement('div');
+  toast.id = 'floatmini-toast';
+  page.document.documentElement.append(toast);
+  Object.defineProperty(page.chromeMock.runtime, 'id', { value: undefined, configurable: true }); // órfão
+  page.document.dispatchEvent(new page.window.CustomEvent('floatmini:hello'));
+  assert.equal(page.document.getElementById('floatmini-toast'), null);
 });
 
 test('ao vivo: botão AO VIVO no lugar do tempo total; atrasado fica cinza e volta pelo botão do YouTube', async () => {

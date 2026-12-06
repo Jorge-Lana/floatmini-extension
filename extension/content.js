@@ -4,8 +4,39 @@
 // Em outros sites é injetado sob demanda (popup, menu de contexto, atalho).
 
 (() => {
-  if (window.__floatMiniLoaded) return;
-  window.__floatMiniLoaded = true;
+  // Atualizar a extensão deixa o script antigo "órfão" na aba (chrome.* para
+  // de funcionar) e o novo roda em outro mundo isolado, então uma flag em
+  // window não serve. A checagem é pelo DOM: o script antigo, se ainda for
+  // válido, responde ao "hello"; se for órfão, se desativa e limpa tudo.
+  const ALIVE_ATTR = 'data-floatmini-alive';
+  const isContextValid = () => {
+    try {
+      return !!chrome.runtime?.id;
+    } catch {
+      return false;
+    }
+  };
+  if (!isContextValid()) return;
+  document.documentElement.removeAttribute(ALIVE_ATTR);
+  document.dispatchEvent(new CustomEvent('floatmini:hello'));
+  if (document.documentElement.hasAttribute(ALIVE_ATTR)) return; // já há um script válido
+  const lifecycle = new AbortController();
+  const listenerOpts = (extra = {}) => ({ ...extra, signal: lifecycle.signal });
+  let refreshTimerId = null;
+  const ORPHAN_IDS = ['floatmini-prompt', 'floatmini-toast', 'floatmini-video-btn', 'floatmini-trigger-btn', 'floatmini-native-btn'];
+  const disposeOrphan = () => {
+    lifecycle.abort();
+    clearInterval(refreshTimerId);
+    for (const id of ORPHAN_IDS) document.getElementById(id)?.remove();
+  };
+  document.addEventListener(
+    'floatmini:hello',
+    () => {
+      if (isContextValid()) document.documentElement.setAttribute(ALIVE_ATTR, '1');
+      else disposeOrphan();
+    },
+    { signal: lifecycle.signal }
+  );
 
   const host = location.hostname;
   const SITE =
@@ -1405,6 +1436,24 @@
       mirror.srcObject = null;
       for (const t of stream.getTracks?.() || []) t.stop();
     };
+    // Firefox: mozCaptureStream() desvia o som do <video> original para o
+    // espelho e não devolve ao parar. Ao fechar a janela, religa a saída de
+    // áudio do original (muted off/on, volume de novo, e play se estava tocando).
+    const restoreOriginalAudio = (v, wasPlaying) => {
+      if (!mirrorAudio) return;
+      try {
+        const { volume, muted } = v;
+        v.muted = !muted;
+        v.muted = muted;
+        v.volume = volume;
+        if (wasPlaying && !v.paused) {
+          v.pause();
+          v.play().catch(() => {});
+        }
+      } catch {
+        /* melhor esforço */
+      }
+    };
     const unpark = (v) => {
       if (mirror) return true; // o original nunca saiu da página
       if (!stage.contains(v)) return true; // já está de volta na página
@@ -1808,6 +1857,7 @@
       const playing = !video.paused;
       unpark(video);
       stopMirror();
+      restoreOriginalAudio(video, playing);
       if (playing && video.paused) video.play().catch(() => {});
     });
   }
@@ -2391,8 +2441,8 @@
       if (!overlayBtn.matches(':hover')) overlayBtn.style.display = 'none';
     }, 2500);
   }
-  document.addEventListener('mousemove', onPagePointer, { passive: true, capture: true });
-  window.addEventListener('scroll', placeOverlay, { passive: true, capture: true });
+  document.addEventListener('mousemove', onPagePointer, listenerOpts({ passive: true, capture: true }));
+  window.addEventListener('scroll', placeOverlay, listenerOpts({ passive: true, capture: true }));
 
   function attachFloatButton() {
     if (document.getElementById('floatmini-trigger-btn')) return;
@@ -2667,10 +2717,13 @@
   }
 
   refreshFloatButton();
-  setInterval(refreshFloatButton, 2000);
-  document.addEventListener('visibilitychange', () => !document.hidden && refreshFloatButton());
+  refreshTimerId = setInterval(() => {
+    if (!isContextValid()) return disposeOrphan();
+    refreshFloatButton();
+  }, 2000);
+  document.addEventListener('visibilitychange', () => !document.hidden && refreshFloatButton(), listenerOpts());
   // O YouTube troca de página sem recarregar; reposiciona o botão na hora.
-  document.addEventListener('yt-navigate-finish', () => setTimeout(refreshFloatButton, 300));
+  document.addEventListener('yt-navigate-finish', () => setTimeout(refreshFloatButton, 300), listenerOpts());
 
   // ---------------------------------------------------------------------------
   // Atalhos na página. Alt+P precisa ser tratado aqui (e não como atalho da
@@ -2689,7 +2742,7 @@
         toggleFloat();
       }
     },
-    true
+    listenerOpts({ capture: true })
   );
 
   // ---------------------------------------------------------------------------
