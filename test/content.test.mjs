@@ -651,10 +651,12 @@ test('janela de vídeo: linha do tempo mostra o tempo e muda a posição', async
   scrub.dispatchEvent(new docPip.window.Event('change'));
   assert.equal(now.textContent, '5:00');
 
-  // Ao vivo (sem duração): some.
+  // Ao vivo (sem duração): só o botão AO VIVO, sem a barra.
   media.duration = Infinity;
   pipDoc.querySelector('video').dispatchEvent(new docPip.window.Event('durationchange'));
-  assert.equal(timeline.hidden, true);
+  assert.equal(timeline.hidden, false);
+  assert.ok(timeline.classList.contains('fm-is-live'));
+  assert.equal(scrub.hidden, true);
 });
 
 test('Netflix: avançar usa a API do player em vez de mexer no <video>', async () => {
@@ -1387,4 +1389,47 @@ test('script órfão (contexto invalidado) se desativa e limpa a página ao rece
   Object.defineProperty(page.chromeMock.runtime, 'id', { value: undefined, configurable: true }); // órfão
   page.document.dispatchEvent(new page.window.CustomEvent('floatmini:hello'));
   assert.equal(page.document.getElementById('floatmini-toast'), null);
+});
+
+test('ao vivo: botão AO VIVO no lugar do tempo total; atrasado fica cinza e volta pelo botão do YouTube', async () => {
+  const html = YT_HTML.replace('class="html5-video-player"', 'class="html5-video-player ytp-live"').replace(
+    '<div class="ytp-chrome-bottom"></div>',
+    '<div class="ytp-chrome-bottom"><button class="ytp-live-badge"></button></div>'
+  );
+  const page = loadPage({ url: 'https://www.youtube.com/watch?v=live', html, active: true });
+  const video = page.document.querySelector('video');
+  const media = fakeMedia(video, { duration: 9575, currentTime: 9570 });
+  Object.defineProperty(video, 'seekable', { value: { length: 1, start: () => 0, end: () => 9575 }, configurable: true });
+  let clicks = 0;
+  page.document.querySelector('.ytp-live-badge').addEventListener('click', () => {
+    clicks++;
+    media.currentTime = 9574;
+  });
+  const docPip = fakeDocumentPip(page.window);
+  assert.equal(await page.send({ action: 'TOGGLE_FLOAT' }), 'opened');
+  const pipDoc = docPip.window.document;
+  video.dispatchEvent(new page.window.Event('timeupdate'));
+  const timeline = pipDoc.querySelector('.fm-timeline');
+  const live = pipDoc.querySelector('.fm-live');
+  assert.ok(timeline.classList.contains('fm-is-live'));
+  assert.equal(live.classList.contains('fm-behind'), false, 'no ao vivo');
+  assert.equal(live.textContent, 'AO VIVO');
+  media.currentTime = 9000; // voltou no tempo
+  video.dispatchEvent(new page.window.Event('timeupdate'));
+  assert.ok(live.classList.contains('fm-behind'), 'atrasado');
+  assert.equal(pipDoc.querySelector('.fm-timeline .fm-time').textContent, '-9:35');
+  live.click();
+  assert.equal(clicks, 1, 'usou o botão do YouTube');
+  video.dispatchEvent(new page.window.Event('timeupdate'));
+  assert.equal(live.classList.contains('fm-behind'), false);
+});
+
+test('vídeo normal: sem botão AO VIVO', async () => {
+  const page = loadPage({ url: 'https://www.youtube.com/watch?v=a', html: YT_HTML, active: true });
+  const video = page.document.querySelector('video');
+  fakeMedia(video, { duration: 300, currentTime: 10 });
+  const docPip = fakeDocumentPip(page.window);
+  assert.equal(await page.send({ action: 'TOGGLE_FLOAT' }), 'opened');
+  video.dispatchEvent(new page.window.Event('timeupdate'));
+  assert.equal(docPip.window.document.querySelector('.fm-timeline').classList.contains('fm-is-live'), false);
 });
