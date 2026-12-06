@@ -20,6 +20,8 @@
 
   // Traduções da janela flutuante e dos botões na página (pt é o padrão).
   const I18N = {
+    "AO VIVO": { "en": "LIVE", "es": "EN VIVO" },
+    "Voltar para o ao vivo": { "en": "Jump to live", "es": "Ir al directo" },
     "Legenda menor": {
       "en": "Smaller subtitles",
       "es": "Subtítulos más pequeños"
@@ -941,6 +943,17 @@
     }
     body.fm-active .fm-timeline { opacity: 1; pointer-events: auto; }
     .fm-timeline[hidden] { display: none; }
+    .fm-timeline input[hidden], .fm-timeline .fm-live { display: none; }
+    .fm-timeline.fm-is-live .fm-live {
+      display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: auto;
+      background: none; border: 0; color: #fff; font-family: inherit; font-size: 11px; font-weight: 700; line-height: 1; letter-spacing: 0.04em;
+      cursor: default; padding: 4px 2px;
+    }
+    .fm-timeline.fm-is-live .fm-total { display: none; }
+    .fm-live-dot { width: 8px; height: 8px; border-radius: 50%; background: #ef4444; }
+    .fm-timeline.fm-is-live .fm-live.fm-behind { cursor: pointer; color: #d4d4d4; }
+    .fm-timeline.fm-is-live .fm-live.fm-behind .fm-live-dot { background: #a3a3a3; }
+    .fm-timeline.fm-is-live .fm-live.fm-behind:hover { color: #fff; }
     .fm-timeline input[type='range'] {
       flex: 1; min-width: 0; height: 3px; cursor: pointer; transition: height 0.15s ease;
       -webkit-appearance: none; appearance: none; border-radius: 3px; outline: none;
@@ -1298,6 +1311,32 @@
     });
   }
 
+  // Transmissão ao vivo: duração infinita, ou o player do YouTube marcado como
+  // ao vivo (lá a duração é a janela de DVR e vai crescendo).
+  const LIVE_EDGE_SECONDS = 12;
+  function isLiveStream(video) {
+    if (!Number.isFinite(video.duration)) return video.duration === Infinity || video.seekable?.length > 0;
+    if (SITE !== 'youtube') return false;
+    const player = document.getElementById('movie_player');
+    return !!(player?.classList.contains('ytp-live') || player?.querySelector('.ytp-live-badge:not([disabled])'));
+  }
+  function liveEdge(video) {
+    const s = video.seekable;
+    if (s?.length) return s.end(s.length - 1);
+    return Number.isFinite(video.duration) ? video.duration : video.currentTime;
+  }
+  function goLive(video) {
+    // O botão do próprio YouTube já sabe o ponto certo do ao vivo.
+    const badge = SITE === 'youtube' ? document.querySelector('#movie_player .ytp-live-badge') : null;
+    if (badge && !badge.disabled) {
+      badge.click();
+      return;
+    }
+    const edge = liveEdge(video);
+    if (Number.isFinite(edge)) seekTo(video, Math.max(0, edge - 2));
+    if (video.paused) video.play().catch(() => {});
+  }
+
   // Vídeo que está na janela flutuante agora (ele sai da página, então a
   // busca normal não o encontra).
   let floatingVideo = null;
@@ -1419,10 +1458,12 @@
       captionBigger
     );
 
-    // Linha do tempo (some em transmissões ao vivo, sem duração).
+    // Linha do tempo. Em transmissão ao vivo, o tempo total vira o botão
+    // "AO VIVO" (como no YouTube): vermelho no ao vivo, cinza quando atrasado;
+    // clicar volta para o ao vivo.
     const timeline = el(doc, 'div', 'fm-timeline');
     const timeNow = el(doc, 'span', 'fm-time', '0:00');
-    const timeTotal = el(doc, 'span', 'fm-time', '0:00');
+    const timeTotal = el(doc, 'span', 'fm-time fm-total', '0:00');
     const scrub = el(doc, 'input');
     scrub.type = 'range';
     scrub.min = '0';
@@ -1431,16 +1472,36 @@
     scrub.value = '0';
     scrub.title = L('Clique ou arraste para mudar o tempo');
     scrub.setAttribute('aria-label', L('Tempo do vídeo'));
-    timeline.append(timeNow, scrub, timeTotal);
+    const liveBtn = el(doc, 'button', 'fm-live');
+    liveBtn.type = 'button';
+    liveBtn.append(el(doc, 'span', 'fm-live-dot'), el(doc, 'span', '', L('AO VIVO')));
+    liveBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      goLive(video);
+      setTimeout(() => renderTime(video.currentTime), 300);
+    });
+    timeline.append(timeNow, scrub, timeTotal, liveBtn);
     let scrubbing = false;
     const renderTime = (current) => {
       const total = video.duration;
-      const live = !Number.isFinite(total) || total <= 0;
-      timeline.hidden = live;
-      if (live) return;
+      const live = isLiveStream(video);
+      const finite = Number.isFinite(total) && total > 0;
+      timeline.hidden = !live && !finite;
+      timeline.classList.toggle('fm-is-live', live);
+      if (live) {
+        const behind = Math.max(0, liveEdge(video) - current);
+        const atEdge = behind < LIVE_EDGE_SECONDS;
+        liveBtn.classList.toggle('fm-behind', !atEdge);
+        liveBtn.title = atEdge ? L('AO VIVO') : L('Voltar para o ao vivo');
+        timeNow.textContent = atEdge ? '' : `-${formatClock(behind)}`;
+        scrub.hidden = !finite;
+        if (!finite) return;
+      } else {
+        scrub.hidden = false;
+        timeNow.textContent = formatClock(current);
+        timeTotal.textContent = formatClock(total);
+      }
       const pct = Math.min(100, Math.max(0, (current / total) * 100));
-      timeNow.textContent = formatClock(current);
-      timeTotal.textContent = formatClock(total);
       scrub.style.setProperty('--fm-pct', `${pct}%`);
       if (!scrubbing) scrub.value = String(Math.round(pct * 10));
     };
