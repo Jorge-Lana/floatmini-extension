@@ -1373,9 +1373,9 @@ test('volume: depois de mexer no controle, bolinha e preenchimento seguem o volu
 });
 
 test('ao vivo: botão AO VIVO no lugar do tempo total; atrasado fica cinza e volta pelo botão do YouTube', async () => {
-  const html = YT_HTML.replace('class="html5-video-player"', 'class="html5-video-player ytp-live"').replace(
+  const html = YT_HTML.replace(
     '<div class="ytp-chrome-bottom"></div>',
-    '<div class="ytp-chrome-bottom"><button class="ytp-live-badge"></button></div>'
+    '<div class="ytp-chrome-bottom"><div class="ytp-time-display ytp-live"></div><button class="ytp-live-badge"></button></div>'
   );
   const page = loadPage({ url: 'https://www.youtube.com/watch?v=live', html, active: true });
   const video = page.document.querySelector('video');
@@ -1402,20 +1402,46 @@ test('ao vivo: botão AO VIVO no lugar do tempo total; atrasado fica cinza e vol
   assert.equal(pipDoc.querySelector('.fm-timeline .fm-time').textContent, '-9:35');
   live.click();
   assert.equal(clicks, 1, 'usou o botão do YouTube');
-  // No ao vivo o YouTube desativa o botão dele e tira a marca de live do player.
+  // No ao vivo o YouTube desativa o botão dele e pode tirar a marca de live.
   page.document.querySelector('.ytp-live-badge').disabled = true;
-  page.document.getElementById('movie_player').classList.remove('ytp-live');
+  page.document.querySelector('.ytp-time-display').classList.remove('ytp-live');
   video.dispatchEvent(new page.window.Event('timeupdate'));
   assert.ok(timeline.classList.contains('fm-is-live'), 'continua ao vivo depois do clique');
   assert.equal(live.classList.contains('fm-behind'), false);
+
+  // Próximo vídeo (normal) no mesmo <video>: sem AO VIVO.
+  Object.defineProperty(video, 'currentSrc', { value: 'blob:https://www.youtube.com/vod2', configurable: true });
+  page.window.history.pushState({}, '', '/watch?v=normal');
+  media.duration = 1500;
+  media.currentTime = 100;
+  video.dispatchEvent(new page.window.Event('timeupdate'));
+  assert.equal(timeline.classList.contains('fm-is-live'), false, 'vídeo normal depois da live');
 });
 
-test('vídeo normal: sem botão AO VIVO', async () => {
-  const page = loadPage({ url: 'https://www.youtube.com/watch?v=a', html: YT_HTML, active: true });
+test('vídeo normal: sem botão AO VIVO (mesmo com o botão escondido do YouTube)', async () => {
+  const html = YT_HTML.replace('<div class="ytp-chrome-bottom"></div>', '<div class="ytp-chrome-bottom"><div class="ytp-time-display"></div><button class="ytp-live-badge"></button></div>');
+  const page = loadPage({ url: 'https://www.youtube.com/watch?v=a', html, active: true });
   const video = page.document.querySelector('video');
   fakeMedia(video, { duration: 300, currentTime: 10 });
   const docPip = fakeDocumentPip(page.window);
   assert.equal(await page.send({ action: 'TOGGLE_FLOAT' }), 'opened');
   video.dispatchEvent(new page.window.Event('timeupdate'));
   assert.equal(docPip.window.document.querySelector('.fm-timeline').classList.contains('fm-is-live'), false);
+});
+
+test('ao vivo: o player do YouTube decide (live: true/false) quando informa', async () => {
+  const page = loadPage({ url: 'https://www.youtube.com/watch?v=x', html: YT_HTML, active: true });
+  const video = page.document.querySelector('video');
+  fakeMedia(video, { duration: 3600, currentTime: 3590 });
+  const say = (live) =>
+    page.document.dispatchEvent(new page.window.CustomEvent('floatmini:volume-state', { detail: JSON.stringify({ percent: 50, muted: false, live }) }));
+  const docPip = fakeDocumentPip(page.window);
+  assert.equal(await page.send({ action: 'TOGGLE_FLOAT' }), 'opened');
+  const timeline = docPip.window.document.querySelector('.fm-timeline');
+  say(true);
+  video.dispatchEvent(new page.window.Event('timeupdate'));
+  assert.ok(timeline.classList.contains('fm-is-live'));
+  say(false);
+  video.dispatchEvent(new page.window.Event('timeupdate'));
+  assert.equal(timeline.classList.contains('fm-is-live'), false);
 });
