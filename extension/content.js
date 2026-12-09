@@ -1345,11 +1345,28 @@
   // Transmissão ao vivo: duração infinita, ou o player do YouTube marcado como
   // ao vivo (lá a duração é a janela de DVR e vai crescendo).
   const LIVE_EDGE_SECONDS = 12;
+  // Uma vez ao vivo, continua ao vivo até trocar de vídeo: no YouTube o botão
+  // "AO VIVO" fica desativado quando já está no ao vivo, e antes isso fazia o
+  // botão da janela sumir logo depois do clique.
+  const liveVideos = new WeakMap();
+  let playerLive = null; // { live, at } vindo do player do YouTube (yt-volume.js)
   function isLiveStream(video) {
-    if (!Number.isFinite(video.duration)) return video.duration === Infinity || video.seekable?.length > 0;
-    if (SITE !== 'youtube') return false;
-    const player = document.getElementById('movie_player');
-    return !!(player?.classList.contains('ytp-live') || player?.querySelector('.ytp-live-badge:not([disabled])'));
+    // 1º: o próprio player do YouTube diz se é live.
+    if (SITE === 'youtube' && playerLive && Date.now() - playerLive.at < 5000) return playerLive.live;
+    // Chave do vídeo atual: o YouTube reaproveita o mesmo <video> ao trocar de
+    // vídeo, então entra também o endereço da página.
+    const key = `${video.currentSrc || video.src || ''}|${location.pathname}${location.search}`;
+    if (liveVideos.get(video) === key) return true;
+    let live = false;
+    if (!Number.isFinite(video.duration)) live = video.duration === Infinity || video.seekable?.length > 0;
+    else if (SITE === 'youtube') {
+      // O contador de tempo do YouTube ganha a marca "ytp-live" só em live.
+      // (O botão AO VIVO dele existe escondido em todo vídeo normal.)
+      live = !!document.querySelector('#movie_player .ytp-time-display.ytp-live');
+    }
+    if (live) liveVideos.set(video, key);
+    else liveVideos.delete(video);
+    return live;
   }
   function liveEdge(video) {
     const s = video.seekable;
@@ -1915,6 +1932,7 @@
       if (typeof state.percent !== 'number') return;
       playerVolume = { volume: Math.min(1, Math.max(0, state.percent / 100)), muted: !!state.muted, at: Date.now() };
       playerClock = Number(state.total) > 0 ? { current: Number(state.current) || 0, total: Number(state.total), at: Date.now() } : null;
+      playerLive = typeof state.live === 'boolean' ? { live: state.live, at: Date.now() } : null;
     } catch {
       /* ignora */
     }

@@ -77,7 +77,15 @@
     // Music pode continuar contando o tempo da faixa anterior).
     const current = typeof p.getCurrentTime === 'function' ? p.getCurrentTime() : null;
     const total = typeof p.getDuration === 'function' ? p.getDuration() : null;
-    const detail = JSON.stringify({ percent: p.getVolume(), muted: !!p.isMuted?.(), current, total });
+    // Live ou não, direto do player (mais confiável que olhar a página).
+    let live = null;
+    try {
+      const data = p.getVideoData?.();
+      if (data && typeof data.isLive === 'boolean') live = data.isLive;
+    } catch {
+      /* versão do player sem essa informação */
+    }
+    const detail = JSON.stringify({ percent: p.getVolume(), muted: !!p.isMuted?.(), current, total, live });
     if (detail === lastReport && Date.now() - lastReportAt < 2000) return;
     lastReport = detail;
     lastReportAt = Date.now();
