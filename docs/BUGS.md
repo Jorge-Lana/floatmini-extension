@@ -28,6 +28,7 @@ Lista dos bugs relatados. As correções entram no PR "Correções de bugs" e sa
 | 24 | Corrigido na 3.1.3 | YouTube Music | O ícone do FloatMini aparecia no meio de uma linha da playlist (perto do fim da tela) em vez da barra do player. Causa: a busca pegava uma barra escondida e o plano B achava o 👍 da linha da playlist. | 3.1.2 |
 | 25 | Corrigido na 4.0.0 | Streamings e outros sites | Pausar o vídeo na janela podia trocar para outro vídeo tocando na página (prévia/trailer). Agora só segue um vídeo novo do mesmo player, ou qualquer um quando o episódio acabou. | 3.1.3 (análise) |
 | 26 | Corrigido na 4.0.1 | Volume da janela (todos, visto no Firefox/YT Music) | Depois de mexer no volume da janela, a bolinha parava num valor e o preenchimento mostrava outro (o volume real). Causa: a bolinha só atualizava sem foco no controle, e o foco ficava nele. No Firefox o preenchimento também não seguia a bolinha. | 4.0.0 |
+| 27 | Corrigido (próxima versão) | YouTube ao vivo | Clicar em AO VIVO na janela fazia o botão sumir e voltar o tempo normal (o YouTube desativa o botão dele quando já está no ao vivo). | 4.1.0 |
 | 20 | Aberto | Todos | Depois que a extensão atualiza, abas já abertas ficam com o script antigo: o ícone continua funcionando, mas o botão direito e o Alt+Shift+P só voltam ao recarregar a aba. | 3.1.0 (análise) |
 | 21 | Aberto — testar | TikTok no Firefox | O som passa pelo espelho; ao fechar a janela o vídeo original pode ficar mudo até o próximo vídeo (comportamento do `mozCaptureStream`). | 3.1.0 (análise) |
 

@@ -1380,6 +1380,7 @@ test('ao vivo: botão AO VIVO no lugar do tempo total; atrasado fica cinza e vol
   const page = loadPage({ url: 'https://www.youtube.com/watch?v=live', html, active: true });
   const video = page.document.querySelector('video');
   const media = fakeMedia(video, { duration: 9575, currentTime: 9570 });
+  Object.defineProperty(video, 'currentSrc', { value: 'blob:https://www.youtube.com/live1', configurable: true });
   Object.defineProperty(video, 'seekable', { value: { length: 1, start: () => 0, end: () => 9575 }, configurable: true });
   let clicks = 0;
   page.document.querySelector('.ytp-live-badge').addEventListener('click', () => {
@@ -1401,7 +1402,11 @@ test('ao vivo: botão AO VIVO no lugar do tempo total; atrasado fica cinza e vol
   assert.equal(pipDoc.querySelector('.fm-timeline .fm-time').textContent, '-9:35');
   live.click();
   assert.equal(clicks, 1, 'usou o botão do YouTube');
+  // No ao vivo o YouTube desativa o botão dele e tira a marca de live do player.
+  page.document.querySelector('.ytp-live-badge').disabled = true;
+  page.document.getElementById('movie_player').classList.remove('ytp-live');
   video.dispatchEvent(new page.window.Event('timeupdate'));
+  assert.ok(timeline.classList.contains('fm-is-live'), 'continua ao vivo depois do clique');
   assert.equal(live.classList.contains('fm-behind'), false);
 });
 

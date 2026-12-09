@@ -1314,11 +1314,26 @@
   // Transmissão ao vivo: duração infinita, ou o player do YouTube marcado como
   // ao vivo (lá a duração é a janela de DVR e vai crescendo).
   const LIVE_EDGE_SECONDS = 12;
+  // Uma vez ao vivo, continua ao vivo até trocar de vídeo: no YouTube o botão
+  // "AO VIVO" fica desativado quando já está no ao vivo, e antes isso fazia o
+  // botão da janela sumir logo depois do clique.
+  const liveVideos = new WeakMap();
   function isLiveStream(video) {
-    if (!Number.isFinite(video.duration)) return video.duration === Infinity || video.seekable?.length > 0;
-    if (SITE !== 'youtube') return false;
-    const player = document.getElementById('movie_player');
-    return !!(player?.classList.contains('ytp-live') || player?.querySelector('.ytp-live-badge:not([disabled])'));
+    const src = video.currentSrc || video.src || '';
+    if (liveVideos.get(video) === src && src) return true;
+    let live = false;
+    if (!Number.isFinite(video.duration)) live = video.duration === Infinity || video.seekable?.length > 0;
+    else if (SITE === 'youtube') {
+      const player = document.getElementById('movie_player');
+      const badge = player?.querySelector('.ytp-live-badge');
+      live = !!(
+        player?.classList.contains('ytp-live') ||
+        player?.querySelector('.ytp-time-display.ytp-live') ||
+        (badge && badge.getClientRects().length > 0)
+      );
+    }
+    if (live) liveVideos.set(video, src);
+    return live;
   }
   function liveEdge(video) {
     const s = video.seekable;
