@@ -263,8 +263,15 @@ kbd {
 /* Sites extras */
 .extra-box {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+}
+
+#extra-partial {
+  flex-basis: 100%;
+  color: #86efac;
+  font-size: 11px;
 }
 
 .extra-text {

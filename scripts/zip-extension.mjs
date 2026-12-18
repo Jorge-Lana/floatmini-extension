@@ -8,7 +8,7 @@
 import JSZip from 'jszip';
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const extDir = path.join(repo, 'extension');
@@ -58,7 +58,7 @@ async function build(target) {
   console.log(`✓ ${path.relative(repo, outFile)}`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const arg = process.argv.find((a) => a.startsWith('--target='))?.split('=')[1] || 'all';
   const targets = arg === 'all' ? ['chrome', 'firefox'] : [arg];
   for (const t of targets) {

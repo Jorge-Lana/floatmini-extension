@@ -1,6 +1,6 @@
 // FloatMini - popup
 import { sendToTab } from './tab-bridge.js';
-import { EXTRA_ORIGINS, hasExtraPermission, syncExtraScripts } from './extra-sites.js';
+import { EXTRA_ORIGINS, grantedOrigins } from './extra-sites.js';
 
 const $ = (id) => document.getElementById(id);
 const statusEl = $('status');
@@ -28,8 +28,10 @@ const POPUP_I18N = {
     autoTip: 'Last size used',
     medium: 'Medium',
     large: 'Large',
+    feeds: 'Shorts, TikTok and Reels',
     autoAdvance: 'Auto-advance when the video ends',
     extraTitle: 'More sites',
+    extraSites: 'Netflix, Prime Video, Disney+, Max, Globoplay, Crunchyroll, Paramount+, Apple TV+, SoundCloud, Deezer, TikTok and Instagram',
     extraText: 'Player-bar icon and <kbd>Alt</kbd> <kbd>P</kbd> also on streaming and music sites, TikTok and Instagram.',
     rateQ: 'Enjoying FloatMini?',
     rateLink: 'Rate it ★',
@@ -39,6 +41,9 @@ const POPUP_I18N = {
     supportTip: 'Support FloatMini on Buy Me a Coffee',
     support: 'Support the project',
     enable: 'Enable',
+    enableAll: 'Enable all',
+    partial: 'Enabled on some sites',
+    disable: 'Disable',
     enabled: 'On ✓',
     enableTip: 'The browser will ask permission only for these sites',
     disableTip: 'Click to turn off on these sites',
@@ -59,8 +64,10 @@ const POPUP_I18N = {
     autoTip: 'Último tamaño usado',
     medium: 'Mediano',
     large: 'Grande',
+    feeds: 'Shorts, TikTok y Reels',
     autoAdvance: 'Pasar solo cuando el video termina',
     extraTitle: 'Más sitios',
+    extraSites: 'Netflix, Prime Video, Disney+, Max, Globoplay, Crunchyroll, Paramount+, Apple TV+, SoundCloud, Deezer, TikTok e Instagram',
     extraText: 'Ícono en la barra del reproductor y <kbd>Alt</kbd> <kbd>P</kbd> también en sitios de streaming y de música, TikTok e Instagram.',
     rateQ: '¿Te gusta FloatMini?',
     rateLink: 'Califícalo ★',
@@ -70,6 +77,9 @@ const POPUP_I18N = {
     supportTip: 'Apoya FloatMini en Buy Me a Coffee',
     support: 'Apoya el proyecto',
     enable: 'Activar',
+    enableAll: 'Activar todos',
+    partial: 'Activo en algunos sitios',
+    disable: 'Desactivar',
     enabled: 'Activo ✓',
     enableTip: 'El navegador pedirá permiso solo para estos sitios',
     disableTip: 'Haz clic para desactivar en estos sitios',
@@ -79,6 +89,7 @@ const POPUP_I18N = {
 };
 const PT_TEXT = {
   enable: 'Ativar',
+  enableAll: 'Ativar todos',
   enabled: 'Ativo ✓',
   enableTip: 'O navegador vai pedir permissão só para esses sites',
   disableTip: 'Clique para desativar nesses sites',
@@ -104,6 +115,7 @@ if (POPUP_I18N[TEXT_LANG]) {
     node.replaceChildren(...parsed.body.childNodes);
   }
   for (const node of document.querySelectorAll('[data-i18n-title]')) node.title = T(node.dataset.i18nTitle);
+  for (const node of document.querySelectorAll('[data-i18n-label]')) node.setAttribute('aria-label', T(node.dataset.i18nLabel));
 }
 
 const STATUS_TEXT = {
@@ -145,6 +157,10 @@ async function sendToActiveTab(message) {
 async function run(message) {
   try {
     const status = (await sendToActiveTab(message))?.status;
+    if (status === 'ok') {
+      statusEl.hidden = true;
+      return;
+    }
     if (status === 'opened' || status === 'closed') {
       window.close();
       return;
@@ -200,26 +216,41 @@ feedAuto.addEventListener('change', () => chrome.storage.local.set({ feedAutoAdv
 
 // --- Streamings, TikTok e Instagram (permissão opcional) ---------------------
 const extraPerm = $('extra-perm');
-function renderExtraPerm(granted) {
-  extraPerm.dataset.on = String(granted);
-  extraPerm.textContent = granted ? T('enabled') : T('enable');
-  extraPerm.title = granted ? T('disableTip') : T('enableTip');
+const extraRevoke = $('extra-revoke');
+const extraPartial = $('extra-partial');
+let granted = [];
+async function refreshExtraPerm() {
+  granted = await grantedOrigins();
+  const all = granted.length === EXTRA_ORIGINS.length;
+  const partial = granted.length > 0 && !all;
+  extraPerm.dataset.on = String(all);
+  extraPerm.textContent = T(all ? 'enabled' : partial ? 'enableAll' : 'enable');
+  extraPerm.title = T(all ? 'disableTip' : 'enableTip');
+  extraPartial.hidden = extraRevoke.hidden = !partial;
+  extraPartial.title = granted.join('\n');
+  extraPerm.disabled = extraRevoke.disabled = false;
 }
-hasExtraPermission().then(renderExtraPerm);
-extraPerm.addEventListener('click', async () => {
+refreshExtraPerm().catch(() => showStatus(T('permError'), 'error'));
+async function changeExtraPerm(remove) {
+  extraPerm.disabled = extraRevoke.disabled = true;
+  statusEl.hidden = true;
   try {
-    if (extraPerm.dataset.on === 'true') {
-      await chrome.permissions.remove({ origins: EXTRA_ORIGINS });
+    if (remove) {
+      await chrome.permissions.remove({ origins: granted });
     } else {
       // O pedido precisa sair direto do clique (gesto do usuário).
       await chrome.permissions.request({ origins: EXTRA_ORIGINS });
     }
-    renderExtraPerm(await syncExtraScripts());
-    if (extraPerm.dataset.on === 'true') showStatus(T('readyReload'), 'ok');
+    // O background sincroniza o registro em onAdded e onRemoved.
+    await refreshExtraPerm();
+    if (!remove && extraPerm.dataset.on === 'true') showStatus(T('readyReload'), 'ok');
   } catch {
+    extraPerm.disabled = extraRevoke.disabled = false;
     showStatus(T('permError'), 'error');
   }
-});
+}
+extraPerm.addEventListener('click', () => changeExtraPerm(extraPerm.dataset.on === 'true'));
+extraRevoke.addEventListener('click', () => changeExtraPerm(true));
 
 // --- Pedido de avaliação (uma vez, depois de alguns usos) ----------------------
 const RATE_AFTER = 5;

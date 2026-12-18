@@ -12,14 +12,12 @@
 
   // Controles de volume do site. O layout do YouTube Music muda com frequência,
   // então além dos seletores conhecidos vale qualquer elemento com "volume" no
-  // id, classe ou rótulo, e qualquer controle deslizante.
+  // id, classe ou rótulo. A linha do tempo também usa sliders.
   const SITE_VOLUME =
-    '.ytp-volume-area, .ytp-volume-panel, .ytp-mute-button, #volume-slider, #expand-volume-slider, #expand-volume, ytmusic-player-expanding-menu, tp-yt-paper-slider, input[type="range"], [role="slider"]';
+    '.ytp-volume-area, .ytp-volume-panel, .ytp-mute-button, #volume-slider, #expand-volume-slider, #expand-volume';
   const VOLUME_WORD = /volume|mute|mudo|som\b/i;
   let desired = null; // { percent, muted }
   let applying = false; // eventos disparados pela própria extensão
-  let lastPageInput = 0; // último clique/rolagem da pessoa nesta página
-  const PAGE_INPUT_MS = 1500;
 
   // Nos Shorts o player é outro (#shorts-player); o #movie_player pode ter
   // ficado escondido de um vídeo aberto antes.
@@ -68,6 +66,30 @@
     }
   }
 
+  // Na troca de música o ID já pode ser o novo e a duração ainda ser zero.
+  // Guarde a fração, sem converter pelo tempo da faixa anterior ou do anúncio.
+  let pendingSeek = null;
+  const trackId = (data) => data?.video_id || new URLSearchParams(location.search).get('v');
+  const showingAd = (p) => p.matches('.ad-showing, .ad-interrupting');
+  function readyToSeek(p, total) {
+    if (!Number.isFinite(total) || total <= 0) return false;
+    // Depois de um anúncio a API já informa a duração antes de iniciar a
+    // faixa. Buscar nesse intervalo pode interromper o carregamento.
+    const state = p.getPlayerState?.();
+    return state !== -1 && state !== 3;
+  }
+  function applyPendingSeek(p, data, total) {
+    if (!pendingSeek || showingAd(p)) return;
+    if (trackId(data) !== pendingSeek.id) {
+      pendingSeek = null;
+      return;
+    }
+    if (!readyToSeek(p, total)) return;
+    const target = pendingSeek.fraction * total;
+    pendingSeek = null;
+    p.seekTo(target, true);
+  }
+
   // Conta para a extensão o volume do player (o mesmo que aparece no site).
   let lastReport = '';
   function report() {
@@ -75,16 +97,17 @@
     if (!p || typeof p.getVolume !== 'function') return;
     // Tempo da música/vídeo atual pela API do player (o <video> do YouTube
     // Music pode continuar contando o tempo da faixa anterior).
-    const current = typeof p.getCurrentTime === 'function' ? p.getCurrentTime() : null;
     const total = typeof p.getDuration === 'function' ? p.getDuration() : null;
     // Live ou não, direto do player (mais confiável que olhar a página).
     let live = null;
     try {
       const data = p.getVideoData?.();
       if (data && typeof data.isLive === 'boolean') live = data.isLive;
+      applyPendingSeek(p, data, total);
     } catch {
       /* versão do player sem essa informação */
     }
+    const current = typeof p.getCurrentTime === 'function' ? p.getCurrentTime() : null;
     const detail = JSON.stringify({ percent: p.getVolume(), muted: !!p.isMuted?.(), current, total, live });
     if (detail === lastReport && Date.now() - lastReportAt < 2000) return;
     lastReport = detail;
@@ -95,12 +118,6 @@
 
   function siteChanged() {
     if (!desired) return;
-    // A pessoa acabou de mexer na página (ex.: no volume do site, mesmo num
-    // controle que não reconhecemos): o site passa a valer.
-    if (Date.now() - lastPageInput < PAGE_INPUT_MS) {
-      desired = null;
-      return;
-    }
     const p = player();
     if (!p) return;
     const percent = p.getVolume?.();
@@ -125,15 +142,6 @@
   for (const type of ['pointerdown', 'wheel', 'input', 'change']) {
     document.addEventListener(type, releaseOnSiteInput, true);
   }
-  for (const type of ['pointerdown', 'pointermove', 'wheel']) {
-    document.addEventListener(
-      type,
-      (e) => {
-        if (e.isTrusted && (type !== 'pointermove' || e.buttons)) lastPageInput = Date.now();
-      },
-      true
-    );
-  }
   document.addEventListener(
     'keydown',
     (e) => {
@@ -150,8 +158,14 @@
   // Só trabalha com a janela flutuante aberta (ou volume travado): aba do
   // YouTube sem janela não fica rodando nada.
   let active = false;
+  document.addEventListener('yt-navigate-finish', () => {
+    if (!active) return;
+    lastReport = '';
+    report();
+  });
   document.addEventListener('floatmini:active', (event) => {
     active = event.detail === 'true';
+    if (!active) pendingSeek = null;
     if (active) {
       lastReport = '';
       report();
@@ -160,6 +174,9 @@
   document.addEventListener('volumechange', () => {
     siteChanged();
     if (active) report();
+  }, true);
+  document.addEventListener('durationchange', () => {
+    if (pendingSeek) report();
   }, true);
   setInterval(() => {
     if (!active && !desired) return;
@@ -170,9 +187,26 @@
   // Ir para um ponto da música/vídeo atual (segundos) pela API do player.
   document.addEventListener('floatmini:seek-player', (event) => {
     try {
-      const { time } = JSON.parse(event.detail);
+      const { time, fraction } = JSON.parse(event.detail);
       const p = player();
-      if (p && typeof p.seekTo === 'function' && Number.isFinite(time)) p.seekTo(Math.max(0, time), true);
+      if (typeof p?.seekTo !== 'function') return;
+      let target = time;
+      if (Number.isFinite(fraction)) {
+        const ratio = Math.max(0, Math.min(1, fraction));
+        const total = p.getDuration?.();
+        if (showingAd(p) || !readyToSeek(p, total)) {
+          const id = trackId(p.getVideoData?.());
+          if (!active || !id) return;
+          pendingSeek = { id, fraction: ratio };
+          event.preventDefault();
+          return;
+        }
+        target = ratio * total;
+      }
+      if (!Number.isFinite(target)) return;
+      pendingSeek = null;
+      p.seekTo(Math.max(0, target), true);
+      event.preventDefault();
       report();
     } catch {
       /* ignora */
@@ -186,13 +220,14 @@
     } catch {
       return;
     }
-    if (req.release) {
+    if (req?.release === true) {
       desired = null;
       return;
     }
+    if (!Number.isFinite(req?.volume) || typeof req.muted !== 'boolean') return;
     desired = {
-      percent: Math.round(Math.min(1, Math.max(0, Number(req.volume) || 0)) * 100),
-      muted: Boolean(req.muted)
+      percent: Math.round(Math.min(1, Math.max(0, req.volume)) * 100),
+      muted: req.muted
     };
     apply();
     report();

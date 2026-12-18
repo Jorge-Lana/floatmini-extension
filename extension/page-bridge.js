@@ -25,8 +25,8 @@
     } catch {
       return;
     }
-    const seconds = Number(req.time);
-    if (!Number.isFinite(seconds) || seconds < 0) return;
+    const seconds = req?.time;
+    if (!Number.isFinite(seconds) || seconds < 0 || !Number.isFinite(seconds * 1000)) return;
     const player = netflixPlayer();
     if (player && typeof player.seek === 'function') player.seek(Math.round(seconds * 1000));
   });

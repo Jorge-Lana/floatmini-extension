@@ -30,15 +30,15 @@
       <button class="icon-btn" type="button" data-action="REPEAT" title="Alterna os modos de repetição do site" data-i18n-title="repeatTip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></svg><span data-i18n="repeat">Repetir</span></button>
     </div>
 
-    <div class="section-title" data-i18n="size">Tamanho da janela de vídeo</div>
-    <div class="size-selector" role="group" aria-label="Tamanho da janela de vídeo">
+    <div class="section-title" id="size-title" data-i18n="size">Tamanho da janela de vídeo</div>
+    <div class="size-selector" role="group" aria-labelledby="size-title">
       <button class="size-btn" type="button" data-size="auto" title="Último tamanho usado" data-i18n-title="autoTip">Auto</button>
       <button class="size-btn" type="button" data-size="340x190">Mini</button>
       <button class="size-btn" type="button" data-size="480x270" data-i18n="medium">Médio</button>
       <button class="size-btn" type="button" data-size="640x360" data-i18n="large">Grande</button>
     </div>
 
-    <div class="section-title">Shorts, TikTok e Reels</div>
+    <div class="section-title" data-i18n="feeds">Shorts, TikTok e Reels</div>
     <div class="feed-box">
       <label class="switch-row" for="feed-auto">
         <span data-i18n="autoAdvance">Passar sozinho quando o vídeo acaba</span>
@@ -49,15 +49,17 @@
 
     <div class="section-title" data-i18n="extraTitle">Mais sites</div>
     <div class="feed-box extra-box">
-      <p class="extra-text" data-i18n-html="extraText" title="Netflix, Prime Video, Disney+, Max, Globoplay, Crunchyroll, Paramount+, Apple TV+, SoundCloud, Deezer, TikTok e Instagram">Ícone na barra do player e <kbd>Alt</kbd> <kbd>P</kbd> também nos sites de streaming e de música, no TikTok e no Instagram.</p>
-      <button id="extra-perm" class="pill-btn" type="button">Ativar</button>
+      <p class="extra-text" data-i18n-html="extraText" data-i18n-title="extraSites" title="Netflix, Prime Video, Disney+, Max, Globoplay, Crunchyroll, Paramount+, Apple TV+, SoundCloud, Deezer, TikTok e Instagram">Ícone na barra do player e <kbd>Alt</kbd> <kbd>P</kbd> também nos sites de streaming e de música, no TikTok e no Instagram.</p>
+      <p id="extra-partial" data-i18n="partial" hidden>Ativo em alguns sites</p>
+      <button id="extra-perm" class="pill-btn" type="button" data-i18n="enable" disabled>Ativar</button>
+      <button id="extra-revoke" class="pill-btn" type="button" data-i18n="disable" hidden>Desativar</button>
     </div>
   </main>
 
   <div id="rate" class="rate" hidden>
     <span data-i18n="rateQ">Gostou do FloatMini?</span>
     <a id="rate-link" href="#" target="_blank" rel="noopener noreferrer" data-i18n="rateLink">Avalie na loja ★</a>
-    <button id="rate-close" type="button" title="Não mostrar de novo" data-i18n-title="rateClose" aria-label="Fechar">×</button>
+    <button id="rate-close" type="button" title="Não mostrar de novo" data-i18n-title="rateClose" data-i18n-label="rateClose" aria-label="Fechar">×</button>
   </div>
 
   <footer class="footer">
