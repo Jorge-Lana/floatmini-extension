@@ -5,7 +5,14 @@ import { syncExtraScripts } from './extra-sites.js';
 const MENU_ID = 'floatmini-toggle';
 
 // Streamings, TikTok e Instagram: mantém o content script de acordo com a permissão.
-const syncFeeds = () => syncExtraScripts().catch((err) => console.warn('[FloatMini] sites extras:', err?.message || err));
+// Só o background altera o registro. Cada evento relê as permissões depois
+// de a atualização anterior terminar, inclusive quando ela falha.
+let pendingSync = Promise.resolve();
+function syncFeeds() {
+  pendingSync = pendingSync.then(syncExtraScripts)
+    .catch((err) => console.warn('[FloatMini] sites extras:', err?.message || err));
+  return pendingSync;
+}
 chrome.runtime.onStartup?.addListener(syncFeeds);
 chrome.permissions?.onAdded?.addListener(syncFeeds);
 chrome.permissions?.onRemoved?.addListener(syncFeeds);
@@ -24,7 +31,7 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === MENU_ID && tab?.id !== undefined) {
-    forward(tab.id, { action: 'TOGGLE_FLOAT' });
+    forward(tab.id, { action: 'TOGGLE_FLOAT', srcUrl: info.mediaType === 'video' ? info.srcUrl : undefined });
   }
 });
 

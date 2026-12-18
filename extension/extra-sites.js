@@ -22,32 +22,18 @@ export const EXTRA_ORIGINS = [
 const SCRIPT_ID = 'floatmini-extra-sites';
 const OLD_SCRIPT_IDS = ['floatmini-feeds']; // 3.0.0
 
-async function grantedOrigins() {
+export async function grantedOrigins() {
   const out = [];
   for (const origin of EXTRA_ORIGINS) {
-    try {
-      if (await chrome.permissions.contains({ origins: [origin] })) out.push(origin);
-    } catch {
-      /* ignora */
-    }
+    if (await chrome.permissions.contains({ origins: [origin] })) out.push(origin);
   }
   return out;
-}
-
-// true quando todos os sites extras estão liberados.
-export async function hasExtraPermission() {
-  return (await grantedOrigins()).length === EXTRA_ORIGINS.length;
 }
 
 // Registra o content script nos sites liberados (e tira dos que não estão).
 export async function syncExtraScripts() {
   const origins = await grantedOrigins();
-  let registered = [];
-  try {
-    registered = await chrome.scripting.getRegisteredContentScripts();
-  } catch {
-    registered = [];
-  }
+  const registered = await chrome.scripting.getRegisteredContentScripts();
   const stale = registered.filter((s) => OLD_SCRIPT_IDS.includes(s.id)).map((s) => s.id);
   const current = registered.find((s) => s.id === SCRIPT_ID);
   const same = current && JSON.stringify([...current.matches].sort()) === JSON.stringify([...origins].sort());

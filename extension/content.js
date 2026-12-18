@@ -197,14 +197,16 @@
   const windowKind = () => (IS_MUSIC_SITE ? 'music' : isFeedPage() ? 'feed' : 'video');
   function rememberedSize(kind) {
     const s = settings.windowSizes?.[kind];
-    return s && s.width >= 200 && s.height >= 120 ? { width: Math.round(s.width), height: Math.round(s.height) } : null;
+    const min = MIN_WINDOW[kind];
+    return s && s.width >= min.width && s.height >= min.height ? { width: Math.round(s.width), height: Math.round(s.height) } : null;
   }
   function rememberWindowSize(pipWindow, kind) {
     let timer = null;
     const save = () => {
       const width = pipWindow.innerWidth;
       const height = pipWindow.innerHeight;
-      if (!(width >= 200 && height >= 120)) return;
+      const min = MIN_WINDOW[kind];
+      if (!(width >= min.width && height >= min.height)) return;
       settings.windowSizes = { ...settings.windowSizes, [kind]: { width, height } };
       try {
         chrome.storage.local.set({ windowSizes: settings.windowSizes });
@@ -216,7 +218,10 @@
       clearTimeout(timer);
       timer = setTimeout(save, 400);
     });
-    pipWindow.addEventListener('pagehide', save);
+    pipWindow.addEventListener('pagehide', () => {
+      clearTimeout(timer);
+      save();
+    }, { once: true });
   }
 
   // Tamanho mínimo da janela: menor que isso os controles não cabem.
@@ -245,6 +250,7 @@
     // para o mínimo.
     pipWindow.addEventListener('pointerdown', check, true);
     pipWindow.addEventListener('keydown', check, true);
+    pipWindow.addEventListener('pagehide', () => clearTimeout(timer), { once: true });
   }
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
@@ -285,10 +291,11 @@
     }
   }
 
-  let rootsCache = { at: 0, base: null, roots: [] };
+  const rootsCache = new WeakMap();
   function allRoots(base = document) {
     const now = Date.now();
-    if (rootsCache.base === base && now - rootsCache.at < 1500) return rootsCache.roots;
+    const cached = rootsCache.get(base);
+    if (cached && now - cached.at < 1500) return cached.roots;
     const roots = [];
     const visit = (root) => {
       roots.push(root);
@@ -300,7 +307,7 @@
       }
     };
     visit(base);
-    rootsCache = { at: now, base, roots };
+    rootsCache.set(base, { at: now, roots });
     return roots;
   }
 
@@ -394,12 +401,14 @@
   }
 
   function findButton(selectors) {
+    let fallback = null;
     for (const selector of selectors) {
       const found = deepAll(selector);
-      const el = found.find(isVisible) || found[0];
+      const el = found.find(isVisible);
       if (el) return el;
+      fallback ??= found[0];
     }
-    return null;
+    return fallback || null;
   }
 
   function ytMusicState() {
@@ -569,9 +578,12 @@
 
   function readSiteCaptions(video, anchor, readNearby) {
     if (youtubeCaptionsOff()) return '';
+    const local = anchor?.nodeType === 1 ? anchor : anchor?.parentElement;
+    const player = local?.closest('#movie_player, #shorts-player, .html5-video-player, .watch-video') || local;
+    const scope = document.querySelector('video') ? player : document;
     for (const sel of CAPTION_SELECTORS) {
       const lines = [];
-      for (const node of document.querySelectorAll(sel)) {
+      for (const node of scope?.querySelectorAll(sel) || []) {
         if (!isVisible(node)) continue; // texto escondido não é legenda na tela
         const text = nodeText(node);
         if (text && !lines.includes(text)) lines.push(text);
@@ -646,14 +658,14 @@
   // faixas, o <video> continua contando o tempo da música anterior.
   function ytMusicClock() {
     // 1º: API do player (a mais certa), informada pelo yt-volume.js.
-    if (playerClock && Date.now() - playerClock.at < 2500) {
+    if (freshPlayerClock()) {
       const elapsed = (Date.now() - playerClock.at) / 1000;
       const playing = findYtMusicMedia()?.paused === false;
       return { current: Math.min(playerClock.total, playerClock.current + (playing ? elapsed : 0)), total: playerClock.total };
     }
     const root = findYtMusicBar();
     const slider = deep$('#progress-bar');
-    const now = Number(slider?.getAttribute('aria-valuenow'));
+    const now = Number(slider?.getAttribute('aria-valuenow')?.trim() || NaN);
     const max = Number(slider?.getAttribute('aria-valuemax'));
     if (Number.isFinite(now) && max > 0) return { current: now, total: max };
     const text = (root && deep$('.ytMusicMiniPlayerTimeInfo, .time-info', root)?.textContent) || '';
@@ -707,11 +719,12 @@
       },
       seek: (fraction) => {
         const clock = ytMusicClock();
-        if (playerClock && clock) {
-          // Pela API do player: sempre relativo à música atual.
-          const detail = JSON.stringify({ time: fraction * clock.total });
-          document.dispatchEvent(new CustomEvent('floatmini:seek-player', { detail }));
-          return;
+        if (playerClock) {
+          // A ponte lê a duração atual no clique e cancela o evento se concluiu a busca.
+          const time = freshPlayerClock() ? fraction * playerClock.total : undefined;
+          const detail = JSON.stringify({ fraction, time });
+          const request = new CustomEvent('floatmini:seek-player', { detail, cancelable: true });
+          if (!document.dispatchEvent(request)) return;
         }
         const v = findMainVideo();
         if (!v) return;
@@ -773,7 +786,7 @@
         const min = Number(input.min || 0);
         const max = Number(input.max || 1);
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-        setter.call(input, String(Math.round(min + fraction * (max - min))));
+        setter.call(input, String(min + fraction * (max - min)));
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.dispatchEvent(new Event('change', { bubbles: true }));
       },
@@ -1299,13 +1312,22 @@
     else window.scrollBy({ top: dir * innerHeight, behavior: 'smooth' });
   }
 
-  function waitFor(check, timeoutMs, stepMs = 120) {
+  function waitFor(check, timeoutMs, signal, stepMs = 120) {
     return new Promise((resolve) => {
       const started = Date.now();
+      let timer;
+      const finish = (value) => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', cancel);
+        resolve(value);
+      };
+      const cancel = () => finish(null);
+      if (signal.aborted) return cancel();
+      signal.addEventListener('abort', cancel, { once: true });
       const tick = () => {
         const found = check(Date.now() - started);
-        if (found || Date.now() - started >= timeoutMs) resolve(found || null);
-        else setTimeout(tick, stepMs);
+        if (found || Date.now() - started >= timeoutMs) finish(found || null);
+        else timer = setTimeout(tick, stepMs);
       };
       tick();
     });
@@ -1321,7 +1343,7 @@
   let playerLive = null; // { live, at } vindo do player do YouTube (yt-volume.js)
   function isLiveStream(video) {
     // 1º: o próprio player do YouTube diz se é live.
-    if (SITE === 'youtube' && playerLive && Date.now() - playerLive.at < 5000) return playerLive.live;
+    if (SITE === 'youtube' && playerLive?.key === mediaKey() && Date.now() - playerLive.at < 5000) return playerLive.live;
     // Chave do vídeo atual: o YouTube reaproveita o mesmo <video> ao trocar de
     // vídeo, então entra também o endereço da página.
     const key = `${video.currentSrc || video.src || ''}|${location.pathname}${location.search}`;
@@ -1374,7 +1396,7 @@
     let mirror = null;
     let mirrorAudio = false; // Firefox: o som passa a sair pelo espelho
     const mirrorOf = (v) => {
-      if (!IS_TIKTOK || mirror === false) return null;
+      if (!IS_TIKTOK) return null;
       const capture = v.captureStream || v.mozCaptureStream;
       if (typeof capture !== 'function') return null;
       try {
@@ -1409,8 +1431,11 @@
         return;
       }
       // Sem espelho (navegador ou vídeo não deixam): move o vídeo de vez.
-      if (mirror) mirror.remove();
-      mirror = false;
+      if (mirror) {
+        stopMirror();
+        mirror.remove();
+        mirror = null;
+      }
       placeholder = document.createComment('floatmini-video');
       originalParent = v.parentNode;
       originalParent.insertBefore(placeholder, v);
@@ -1499,9 +1524,18 @@
     });
     timeline.append(timeNow, scrub, timeTotal, liveBtn);
     let scrubbing = false;
+    const timelineRange = (live) => {
+      const ranges = live && video.seekable;
+      if (ranges?.length) {
+        const i = ranges.length - 1;
+        const start = ranges.start(i);
+        return { start, total: ranges.end(i) - start };
+      }
+      return { start: 0, total: video.duration };
+    };
     const renderTime = (current) => {
-      const total = video.duration;
       const live = isLiveStream(video);
+      const { start, total } = timelineRange(live);
       const finite = Number.isFinite(total) && total > 0;
       timeline.hidden = !live && !finite;
       timeline.classList.toggle('fm-is-live', live);
@@ -1518,13 +1552,15 @@
         timeNow.textContent = formatClock(current);
         timeTotal.textContent = formatClock(total);
       }
-      const pct = Math.min(100, Math.max(0, (current / total) * 100));
+      const pct = Math.min(100, Math.max(0, ((current - start) / total) * 100));
       scrub.style.setProperty('--fm-pct', `${pct}%`);
       if (!scrubbing) scrub.value = String(Math.round(pct * 10));
     };
     scrub.addEventListener('input', () => {
+      const { start, total } = timelineRange(isLiveStream(video));
+      if (!Number.isFinite(total) || total <= 0) return;
       scrubbing = true;
-      const target = (Number(scrub.value) / 1000) * video.duration;
+      const target = start + (Number(scrub.value) / 1000) * total;
       renderTime(target);
       seekTo(video, target);
     });
@@ -1534,9 +1570,13 @@
     });
     let switching = false; // trocando de vídeo no feed
     let closed = false; // janela fechada
+    const lifetime = new AbortController();
+    let tapTimer = null;
+    let lastTap = 0;
     let lastTime = 0;
     let autoAdvanceAfter = 0;
     const onTime = () => {
+      if (closed) return;
       const t = video.currentTime;
       const d = video.duration;
       renderTime(t);
@@ -1655,20 +1695,23 @@
       mediaEvents.forEach((type) => v.removeEventListener(type, refresh));
       v.removeEventListener('timeupdate', onTime);
     };
-    refresh();
     bind(video);
+    refresh();
     const timer = setInterval(refresh, 1000);
 
     // Feed (Shorts, TikTok, Reels): devolve o vídeo atual para a página, vai
     // para o anterior/próximo e traz o novo vídeo para a janela.
     async function switchFeed(dir) {
-      if (switching) return;
+      if (closed || switching) return;
       switching = true;
+      clearTimeout(tapTimer);
+      lastTap = 0;
       const old = video;
       const oldSrc = old.currentSrc;
+      const wasPaused = old.paused;
       const { muted, volume: level } = old;
       unbind(old);
-      unpark(old);
+      if (!unpark(old)) old.remove();
       moveFeed(dir, old);
       const next = await waitFor((elapsed) => {
         const v = findFeedVideo();
@@ -1676,26 +1719,30 @@
         // Normalmente o site já dá play no novo vídeo; se não der, aceita o
         // novo vídeo da tela depois de um tempinho e a janela dá o play.
         return changed && (!v.paused || elapsed > 1500) ? v : null;
-      }, 4000);
+      }, 4000, lifetime.signal);
       switching = false;
       // A janela fechou enquanto o site trocava de vídeo: fica tudo na página.
       if (closed) return;
       const target = next || old;
+      if (!target.isConnected || target.ownerDocument !== document) {
+        pipWindow.close();
+        return;
+      }
       if (target !== old && !old.paused) old.pause();
-      adopt(target, { muted, level });
+      adopt(target, { muted, level, autoplay: !!next || !wasPaused });
     }
 
     // Traz um vídeo da página para a janela, com o mesmo volume.
-    function adopt(target, { muted, level }) {
+    function adopt(target, { muted, level, autoplay = true }) {
       video = target;
       park(target);
       bind(target);
       target.volume = level;
       target.muted = muted;
       lastTime = target.currentTime;
-      if (target.paused) {
-        target.play().catch(() => {
-          // Sem som o navegador sempre deixa tocar.
+      if (autoplay && target.paused) {
+        target.play().catch((err) => {
+          if (closed || switching || video !== target || err?.name !== 'NotAllowedError') return;
           target.muted = true;
           target.play().catch(() => {});
         });
@@ -1712,10 +1759,10 @@
       // Pausado pela pessoa: só segue um vídeo novo dentro do mesmo player
       // (não uma prévia/trailer tocando em outro canto da página).
       const finished = video.ended || video.readyState === 0 || !video.currentSrc;
-      let area = placeholder?.parentNode || originalParent;
-      for (let i = 0; i < 3 && area?.parentElement; i++) area = area.parentElement;
+      const area = placeholder?.parentElement || originalParent;
+      const local = area && area !== document.body && area !== document.documentElement;
       const next = [...document.querySelectorAll('video')].find(
-        (v) => v !== video && !v.paused && v.duration > 30 && (finished || area?.contains(v))
+        (v) => v !== video && !v.paused && v.duration > 30 && (finished || (local && v.parentElement === area))
       );
       if (!next) return;
       const old = video;
@@ -1798,9 +1845,6 @@
         }
       }
     });
-    let tapTimer = null;
-    let lastTap = 0;
-
     // Curtir pelo próprio botão do site (só curte, nunca descurte).
     function likeCurrent() {
       const btn = findLikeButton(mirror ? video : placeholder || originalParent);
@@ -1815,6 +1859,7 @@
     floatingVideo = () => video;
     pipWindow.addEventListener('pagehide', () => {
       closed = true;
+      lifetime.abort();
       floatingVideo = null;
       clearInterval(timer);
       clearInterval(captionTimer);
@@ -1876,13 +1921,18 @@
   // então o controle da janela segue o player, não o <video>.
   let playerVolume = null; // { volume, muted, at }
   let playerClock = null; // { current, total, at } — tempo pela API do player
+  const mediaKey = () => location.pathname + location.search;
+  const freshPlayerClock = () => playerClock?.key === mediaKey() && Date.now() - playerClock.at < 2500;
   document.addEventListener('floatmini:volume-state', (event) => {
+    if (SITE !== 'youtube' && SITE !== 'youtube-music') return;
     try {
       const state = JSON.parse(event.detail);
-      if (typeof state.percent !== 'number') return;
+      if (!Number.isFinite(state?.percent) || typeof state.muted !== 'boolean') return;
       playerVolume = { volume: Math.min(1, Math.max(0, state.percent / 100)), muted: !!state.muted, at: Date.now() };
-      playerClock = Number(state.total) > 0 ? { current: Number(state.current) || 0, total: Number(state.total), at: Date.now() } : null;
-      playerLive = typeof state.live === 'boolean' ? { live: state.live, at: Date.now() } : null;
+      const key = mediaKey();
+      playerClock = Number.isFinite(state.current) && Number.isFinite(state.total) && state.total > 0
+        ? { current: state.current, total: state.total, at: Date.now(), key } : null;
+      playerLive = typeof state.live === 'boolean' ? { live: state.live, at: Date.now(), key } : null;
     } catch {
       /* ignora */
     }
@@ -2166,7 +2216,11 @@
       track.textContent = (session?.title || cfg.title(root) || cleanTitle(document.title)).trim();
       artist.textContent = (session?.artist || cfg.artist(root) || '').trim();
       const src = session?.cover || cfg.cover(root);
-      if (src && cover.getAttribute('src') !== src) {
+      if (!src) {
+        artBg.style.backgroundImage = '';
+        cover.removeAttribute('src');
+        miniCover.removeAttribute('src');
+      } else if (cover.getAttribute('src') !== src) {
         cover.src = src;
         miniCover.src = src;
         artBg.style.backgroundImage = `url("${String(src).replace(/["\\]/g, '')}")`;
@@ -2251,10 +2305,16 @@
     hideClickPrompt();
 
     if (docPip) {
+      let pipWindow;
       try {
         const kind = windowKind();
         const size = IS_MUSIC_SITE ? rememberedSize('music') || MUSIC_WIDGET_SIZE : getVideoPipSize();
-        const pipWindow = await docPip.requestWindow({ width: size.width, height: size.height });
+        pipWindow = await docPip.requestWindow({ width: size.width, height: size.height });
+        if (pipWindow.closed) return 'closed';
+        if (!IS_MUSIC_SITE && (!video.isConnected || video.ownerDocument !== document)) {
+          pipWindow.close();
+          return 'no_media';
+        }
         rememberWindowSize(pipWindow, kind);
         enforceMinSize(pipWindow, kind);
         setFloatActive(true);
@@ -2263,6 +2323,10 @@
         countFloatOpen();
         return 'opened';
       } catch (err) {
+        if (pipWindow) {
+          releaseSiteVolume();
+          if (!pipWindow.closed) pipWindow.close();
+        }
         console.warn('[FloatMini] Document Picture-in-Picture falhou:', err);
       }
     }
@@ -2719,9 +2783,13 @@
       case 'PING':
         reply('pong');
         return false;
-      case 'TOGGLE_FLOAT':
-        toggleFloat().then(reply, () => reply('failed'));
+      case 'TOGGLE_FLOAT': {
+        const preferred = message.srcUrl
+          ? [...document.querySelectorAll('video')].find(v => v.currentSrc === message.srcUrl || v.src === message.srcUrl)
+          : null;
+        toggleFloat(preferred).then(reply, () => reply('failed'));
         return true;
+      }
       case 'SEEK': {
         const video = floatingVideo?.() || findMainVideo();
         if (!video || SITE === 'spotify') {
