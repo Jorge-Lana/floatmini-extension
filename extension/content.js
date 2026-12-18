@@ -718,16 +718,14 @@
         return v ? { current: v.currentTime, total: v.duration } : null;
       },
       seek: (fraction) => {
-        const clock = ytMusicClock();
-        if (playerClock) {
-          // A ponte lê a duração atual no clique e cancela o evento se concluiu a busca.
-          const time = freshPlayerClock() ? fraction * playerClock.total : undefined;
-          const detail = JSON.stringify({ fraction, time });
-          const request = new CustomEvent('floatmini:seek-player', { detail, cancelable: true });
-          if (!document.dispatchEvent(request)) return;
-        }
+        // Mesmo sem duração, a ponte pode guardar a fração para a faixa que está carregando.
+        const time = freshPlayerClock() ? fraction * playerClock.total : undefined;
+        const detail = JSON.stringify({ fraction, time });
+        const request = new CustomEvent('floatmini:seek-player', { detail, cancelable: true });
+        if (!document.dispatchEvent(request)) return;
         const v = findMainVideo();
         if (!v) return;
+        const clock = ytMusicClock();
         if (clock) {
           // O <video> pode ter as músicas anteriores no começo: desloca a
           // partir do início da música atual.
@@ -963,6 +961,8 @@
       cursor: default; padding: 4px 2px;
     }
     .fm-timeline.fm-is-live .fm-total { display: none; }
+    /* Reservar o espaço do atraso evita deslocar a barra durante o clique no DVR. */
+    .fm-timeline.fm-is-live .fm-time { min-width: 9ch; }
     .fm-live-dot { width: 8px; height: 8px; border-radius: 50%; background: #ef4444; }
     .fm-timeline.fm-is-live .fm-live.fm-behind { cursor: pointer; color: #d4d4d4; }
     .fm-timeline.fm-is-live .fm-live.fm-behind .fm-live-dot { background: #a3a3a3; }
@@ -1359,10 +1359,33 @@
     else liveVideos.delete(video);
     return live;
   }
-  function liveEdge(video) {
-    const s = video.seekable;
-    if (s?.length) return s.end(s.length - 1);
-    return Number.isFinite(video.duration) ? video.duration : video.currentTime;
+  function timelineRange(video, live) {
+    if (live && SITE === 'youtube') {
+      // Em lives longas o fim de seekable pode estar à frente da transmissão.
+      // A barra do YouTube conta segundos desde outra origem. Só a diferença
+      // entre as posições pode ser aplicada ao relógio do <video>.
+      const bar = document.querySelector('#movie_player .ytp-progress-bar[aria-valuenow]');
+      if (bar) {
+        const read = (key) => Number(bar.getAttribute('aria-value' + key)?.trim() || NaN);
+        const min = read('min');
+        const max = read('max');
+        // Com os controles ocultos o YouTube pode congelar aria-valuenow.
+        // Só use o relógio recente da API quando estiver na escala do DVR.
+        const position = freshPlayerClock() ? playerClock.current : NaN;
+        const now = position >= min && position <= max + LIVE_EDGE_SECONDS
+          ? Math.min(position, max) : read('now');
+        if (Number.isFinite(min) && Number.isFinite(max) && max > min && now >= min && now <= max) {
+          return { start: video.currentTime - (now - min), total: max - min };
+        }
+      }
+    }
+    const ranges = live && video.seekable;
+    if (ranges?.length) {
+      const i = ranges.length - 1;
+      const start = ranges.start(i);
+      return { start, total: ranges.end(i) - start };
+    }
+    return { start: 0, total: video.duration };
   }
   function goLive(video) {
     // O botão do próprio YouTube já sabe o ponto certo do ao vivo.
@@ -1371,7 +1394,8 @@
       badge.click();
       return;
     }
-    const edge = liveEdge(video);
+    const { start, total } = timelineRange(video, true);
+    const edge = start + total;
     if (Number.isFinite(edge)) seekTo(video, Math.max(0, edge - 2));
     if (video.paused) video.play().catch(() => {});
   }
@@ -1523,24 +1547,15 @@
       setTimeout(() => renderTime(video.currentTime), 300);
     });
     timeline.append(timeNow, scrub, timeTotal, liveBtn);
-    let scrubbing = false;
-    const timelineRange = (live) => {
-      const ranges = live && video.seekable;
-      if (ranges?.length) {
-        const i = ranges.length - 1;
-        const start = ranges.start(i);
-        return { start, total: ranges.end(i) - start };
-      }
-      return { start: 0, total: video.duration };
-    };
+    let scrubbing = null;
     const renderTime = (current) => {
       const live = isLiveStream(video);
-      const { start, total } = timelineRange(live);
+      const { start, total } = scrubbing || timelineRange(video, live);
       const finite = Number.isFinite(total) && total > 0;
       timeline.hidden = !live && !finite;
       timeline.classList.toggle('fm-is-live', live);
       if (live) {
-        const behind = Math.max(0, liveEdge(video) - current);
+        const behind = finite ? Math.max(0, start + total - current) : 0;
         const atEdge = behind < LIVE_EDGE_SECONDS;
         liveBtn.classList.toggle('fm-behind', !atEdge);
         liveBtn.title = atEdge ? L('AO VIVO') : L('Voltar para o ao vivo');
@@ -1557,15 +1572,17 @@
       if (!scrubbing) scrub.value = String(Math.round(pct * 10));
     };
     scrub.addEventListener('input', () => {
-      const { start, total } = timelineRange(isLiveStream(video));
+      // A barra do site pode demorar a refletir cada busca durante o arrasto.
+      const range = scrubbing || timelineRange(video, isLiveStream(video));
+      const { start, total } = range;
       if (!Number.isFinite(total) || total <= 0) return;
-      scrubbing = true;
+      scrubbing = range;
       const target = start + (Number(scrub.value) / 1000) * total;
       renderTime(target);
       seekTo(video, target);
     });
     scrub.addEventListener('change', () => {
-      scrubbing = false;
+      scrubbing = null;
       renderTime(video.currentTime);
     });
     let switching = false; // trocando de vídeo no feed
@@ -1750,19 +1767,15 @@
       refresh();
     }
 
-    // Streaming: o site pode criar outro <video> para o próximo episódio.
-    // Se o da janela parou e há outro tocando na página, a janela passa a
-    // mostrar o novo.
+    // Mesmo no fim do episódio, só o player original pode fornecer o próximo.
+    // Uma prévia em outra região da página não deve herdar o som do filme.
     function followNewEpisode() {
       if (closed || switching || isFeedPage() || (SITE !== 'other' && SITE !== 'netflix')) return;
       if (!video.paused && !video.ended) return;
-      // Pausado pela pessoa: só segue um vídeo novo dentro do mesmo player
-      // (não uma prévia/trailer tocando em outro canto da página).
-      const finished = video.ended || video.readyState === 0 || !video.currentSrc;
       const area = placeholder?.parentElement || originalParent;
-      const local = area && area !== document.body && area !== document.documentElement;
-      const next = [...document.querySelectorAll('video')].find(
-        (v) => v !== video && !v.paused && v.duration > 30 && (finished || (local && v.parentElement === area))
+      if (!area?.isConnected || area === document.body || area === document.documentElement) return;
+      const next = [...area.children].find(
+        (v) => v.localName === 'video' && v !== video && !v.paused && v.duration > 30
       );
       if (!next) return;
       const old = video;

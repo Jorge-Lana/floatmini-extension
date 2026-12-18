@@ -66,6 +66,30 @@
     }
   }
 
+  // Na troca de música o ID já pode ser o novo e a duração ainda ser zero.
+  // Guarde a fração, sem converter pelo tempo da faixa anterior ou do anúncio.
+  let pendingSeek = null;
+  const trackId = (data) => data?.video_id || new URLSearchParams(location.search).get('v');
+  const showingAd = (p) => p.matches('.ad-showing, .ad-interrupting');
+  function readyToSeek(p, total) {
+    if (!Number.isFinite(total) || total <= 0) return false;
+    // Depois de um anúncio a API já informa a duração antes de iniciar a
+    // faixa. Buscar nesse intervalo pode interromper o carregamento.
+    const state = p.getPlayerState?.();
+    return state !== -1 && state !== 3;
+  }
+  function applyPendingSeek(p, data, total) {
+    if (!pendingSeek || showingAd(p)) return;
+    if (trackId(data) !== pendingSeek.id) {
+      pendingSeek = null;
+      return;
+    }
+    if (!readyToSeek(p, total)) return;
+    const target = pendingSeek.fraction * total;
+    pendingSeek = null;
+    p.seekTo(target, true);
+  }
+
   // Conta para a extensão o volume do player (o mesmo que aparece no site).
   let lastReport = '';
   function report() {
@@ -73,16 +97,17 @@
     if (!p || typeof p.getVolume !== 'function') return;
     // Tempo da música/vídeo atual pela API do player (o <video> do YouTube
     // Music pode continuar contando o tempo da faixa anterior).
-    const current = typeof p.getCurrentTime === 'function' ? p.getCurrentTime() : null;
     const total = typeof p.getDuration === 'function' ? p.getDuration() : null;
     // Live ou não, direto do player (mais confiável que olhar a página).
     let live = null;
     try {
       const data = p.getVideoData?.();
       if (data && typeof data.isLive === 'boolean') live = data.isLive;
+      applyPendingSeek(p, data, total);
     } catch {
       /* versão do player sem essa informação */
     }
+    const current = typeof p.getCurrentTime === 'function' ? p.getCurrentTime() : null;
     const detail = JSON.stringify({ percent: p.getVolume(), muted: !!p.isMuted?.(), current, total, live });
     if (detail === lastReport && Date.now() - lastReportAt < 2000) return;
     lastReport = detail;
@@ -140,6 +165,7 @@
   });
   document.addEventListener('floatmini:active', (event) => {
     active = event.detail === 'true';
+    if (!active) pendingSeek = null;
     if (active) {
       lastReport = '';
       report();
@@ -148,6 +174,9 @@
   document.addEventListener('volumechange', () => {
     siteChanged();
     if (active) report();
+  }, true);
+  document.addEventListener('durationchange', () => {
+    if (pendingSeek) report();
   }, true);
   setInterval(() => {
     if (!active && !desired) return;
@@ -161,10 +190,21 @@
       const { time, fraction } = JSON.parse(event.detail);
       const p = player();
       if (typeof p?.seekTo !== 'function') return;
-      const total = p.getDuration?.();
-      const target = Number.isFinite(fraction) && Number.isFinite(total) && total > 0
-        ? Math.max(0, Math.min(1, fraction)) * total : time;
+      let target = time;
+      if (Number.isFinite(fraction)) {
+        const ratio = Math.max(0, Math.min(1, fraction));
+        const total = p.getDuration?.();
+        if (showingAd(p) || !readyToSeek(p, total)) {
+          const id = trackId(p.getVideoData?.());
+          if (!active || !id) return;
+          pendingSeek = { id, fraction: ratio };
+          event.preventDefault();
+          return;
+        }
+        target = ratio * total;
+      }
       if (!Number.isFinite(target)) return;
+      pendingSeek = null;
       p.seekTo(Math.max(0, target), true);
       event.preventDefault();
       report();

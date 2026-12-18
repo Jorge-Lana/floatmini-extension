@@ -1513,6 +1513,55 @@ test('regressão: pausar em DOM raso preserva o vídeo e o som de uma prévia in
   api.window.close();
 });
 
+test('streaming: fim do filme não transfere a PiP nem o som para a prévia externa', async () => {
+  const { page, api, abrir, avancar } = criarCenarioPip('https://stream.example/filme',
+    '<aside><video id="previa"></video></aside><main id="player"><video id="filme"></video></main>');
+  const filme = page.document.getElementById('filme');
+  const previa = page.document.getElementById('previa');
+  const principal = fakeMedia(filme, { duration: 1200, currentTime: 1199 });
+  principal.volume = 0.12;
+  Object.defineProperty(filme, 'readyState', { value: 4 });
+  const trailer = fakeMedia(previa, { duration: 45, paused: true, muted: true });
+  trailer.volume = 0.21;
+  assert.equal(await abrir(), 'opened');
+  trailer.paused = false;
+  principal.paused = true;
+  principal.currentTime = principal.duration;
+  Object.defineProperty(filme, 'ended', { value: true });
+  filme.dispatchEvent(new page.window.Event('ended'));
+  await avancar(1200);
+  assert.equal(api.window.document.querySelector('.fm-stage video').id, 'filme');
+  assert.deepEqual([trailer.paused, trailer.muted, trailer.volume], [false, true, 0.21]);
+
+  // O episódio correto aparece depois da prévia na ordem do documento.
+  const proximo = page.document.createElement('video');
+  page.document.getElementById('player').append(proximo);
+  const episodio = fakeMedia(proximo, { duration: 1800, muted: true });
+  await avancar(600);
+  assert.equal(api.window.document.querySelector('.fm-stage video'), proximo);
+  assert.deepEqual([episodio.muted, episodio.volume], [false, 0.12]);
+  api.window.close();
+  assert.equal(proximo.parentElement.id, 'player');
+  assert.deepEqual([trailer.paused, trailer.muted, trailer.volume], [false, true, 0.21]);
+});
+
+test('streaming: remover a fonte e o player não autoriza adotar outro vídeo da página', async () => {
+  const { page, api, abrir, avancar } = criarCenarioPip('https://stream.example/filme',
+    '<main><video id="filme"></video></main><aside><video id="previa"></video></aside>');
+  const [filme, previa] = page.document.querySelectorAll('video');
+  const original = fakeMedia(filme, { duration: 1800 });
+  const trailer = fakeMedia(previa, { duration: 60, muted: true, paused: true });
+  assert.equal(await abrir(), 'opened');
+  page.document.querySelector('main').remove();
+  original.paused = true;
+  original.currentSrc = '';
+  trailer.paused = false;
+  await avancar(800);
+  assert.equal(api.window.document.querySelector('.fm-stage video').id, 'filme');
+  assert.equal(trailer.muted, true);
+  api.window.close();
+});
+
 test('regressão: falha da captura seguinte no TikTok encerra todas as pistas da captura anterior', async () => {
   const { page, api, abrir, avancar } = criarCenarioPip('https://www.tiktok.com/foryou',
     '<div><video id="a"></video><video id="b"></video><button data-e2e="arrow-down"></button></div>');
@@ -1625,6 +1674,87 @@ test('regressão: tentativa de ir ao Reel anterior sem troca mantém o vídeo pa
   assert.equal(api.window.document.querySelector('.fm-stage video')?.id, 'a');
   assert.equal(anterior.paused, true);
   api.window.close();
+});
+
+test('YouTube: o limite real da live prevalece sobre o fim de seekable adiantado', async () => {
+  const html = YT_HTML.replace('<div class="ytp-chrome-bottom"></div>', `
+    <div class="ytp-time-display ytp-live"></div>
+    <div class="ytp-progress-bar" role="slider" aria-valuemin="8452657" aria-valuemax="8495844" aria-valuenow="8495844"></div>
+    <button class="ytp-live-badge"></button>`);
+  const { page, api, abrir, avancar } = criarCenarioPip('https://www.youtube.com/watch?v=dw', html);
+  const video = page.document.querySelector('video');
+  const media = fakeMedia(video, { duration: 50390.1, currentTime: 46796.75 });
+  Object.defineProperty(video, 'seekable', { value: { length: 1, start: () => 0, end: () => 50390.1 } });
+  const bar = page.document.querySelector('.ytp-progress-bar');
+  assert.equal(await abrir(), 'opened');
+  const pip = api.window;
+  const scrub = pip.document.querySelector('.fm-timeline input');
+  const live = pip.document.querySelector('.fm-live');
+  const time = pip.document.querySelector('.fm-time');
+  assert.deepEqual([time.textContent, live.classList.contains('fm-behind'), scrub.value], ['', false, '1000']);
+
+  bar.setAttribute('aria-valuenow', '8495724');
+  media.currentTime -= 120;
+  video.dispatchEvent(new page.window.Event('timeupdate'));
+  assert.equal(time.textContent, '-2:00');
+  assert.ok(live.classList.contains('fm-behind'));
+  page.document.querySelector('.ytp-live-badge').onclick = () => {
+    bar.setAttribute('aria-valuenow', '8495844');
+    media.currentTime = 46796.75;
+  };
+  live.click();
+  await avancar(300);
+  assert.deepEqual([time.textContent, live.classList.contains('fm-behind'), scrub.value], ['', false, '1000']);
+  pip.close();
+});
+
+test('YouTube: a posição da API acompanha o DVR mesmo com a barra do site congelada no máximo', async () => {
+  const html = YT_HTML.replace('<div class="ytp-chrome-bottom"></div>', `
+    <div class="ytp-time-display ytp-live"></div>
+    <div class="ytp-progress-bar" aria-valuemin="8453252" aria-valuemax="8496435" aria-valuenow="8496435"></div>`);
+  const { page, api, abrir } = criarCenarioPip('https://www.youtube.com/watch?v=dw', html);
+  const video = page.document.querySelector('video');
+  fakeMedia(video, { duration: 50390, currentTime: 25201.67 });
+  const report = (current) => {
+    const detail = JSON.stringify({ percent: 50, muted: false, current, total: 8500032.6, live: true });
+    page.document.dispatchEvent(new page.window.CustomEvent('floatmini:volume-state', { detail }));
+    video.dispatchEvent(new page.window.Event('timeupdate'));
+  };
+  assert.equal(await abrir(), 'opened');
+  const { document } = api.window;
+  report(8474844);
+  assert.equal(document.querySelector('.fm-timeline input').value, '500');
+  assert.equal(document.querySelector('.fm-time').textContent, '-5:59:51');
+  report(8496436);
+  assert.equal(document.querySelector('.fm-time').textContent, '');
+  // Uma posição de outra escala não deve sobrepor o relógio do site.
+  report(25201);
+  assert.equal(document.querySelector('.fm-timeline input').value, '1000');
+  api.window.close();
+});
+
+test('YouTube: arrastar no DVR usa o intervalo do player sem somar duas vezes o deslocamento', async () => {
+  const html = YT_HTML.replace('<div class="ytp-chrome-bottom"></div>', `
+    <div class="ytp-time-display ytp-live"></div>
+    <div class="ytp-progress-bar" role="slider" aria-valuemin="80000" aria-valuemax="83600" aria-valuenow="83000"></div>`);
+  const { page, api, abrir } = criarCenarioPip('https://www.youtube.com/watch?v=dw', html);
+  const video = page.document.querySelector('video');
+  const media = fakeMedia(video, { duration: 10800, currentTime: 6600 });
+  Object.defineProperty(video, 'seekable', { value: { length: 1, start: () => 0, end: () => 10800 } });
+  assert.equal(await abrir(), 'opened');
+  const pip = api.window;
+  const scrub = pip.document.querySelector('.fm-timeline input');
+  assert.equal(scrub.value, '833');
+  for (const value of [250, 500]) {
+    scrub.value = String(value);
+    scrub.dispatchEvent(new pip.Event('input'));
+    assert.equal(media.currentTime, 3600 + value * 3.6);
+  }
+  assert.equal(pip.document.querySelector('.fm-time').textContent, '-30:00');
+  page.document.querySelector('.ytp-progress-bar').setAttribute('aria-valuenow', '81800');
+  scrub.dispatchEvent(new pip.Event('change'));
+  assert.equal(scrub.value, '500');
+  pip.close();
 });
 
 test('regressão: a única faixa disponível da live define o centro do DVR', async () => {
@@ -1915,4 +2045,82 @@ test('Spotify: o controle de tempo preserva passos fracionários de um range nor
   fmReviewSeekHalf(api.window);
   assert.equal(page.document.querySelector('input').value, '0.5');
   api.window.close();
+});
+
+async function fmLoadingTrack() {
+  const page = await fmReviewPlayer();
+  const { window, state, document } = page;
+  window.history.pushState({}, '', '/watch?v=b');
+  state.total = state.current = 0;
+  document.dispatchEvent(new window.Event('yt-navigate-finish'));
+  return page;
+}
+
+test('YouTube Music: com duração zero guarda a fração até a nova faixa carregar e busca uma vez', async () => {
+  const { document, window, state, media, video, pip } = await fmLoadingTrack();
+  fmReviewSeekHalf(pip);
+  assert.equal(media.currentTime, 250, 'não usar o relógio anterior no vídeo contínuo');
+  assert.deepEqual(state.seeks, []);
+  state.total = 203.341;
+  video.dispatchEvent(new window.Event('durationchange'));
+  document.dispatchEvent(new window.Event('volumechange'));
+  assert.deepEqual(state.seeks, [101.6705]);
+});
+
+test('YouTube Music: durante a troca só vale o último clique e a busca espera o fim do anúncio', async () => {
+  const { document, window, state, player, pip } = await fmReviewPlayer();
+  // A API já mudou de ID, mas o relatório da ponte ainda é o da faixa anterior.
+  player.getVideoData = () => ({ video_id: 'b' });
+  state.total = 0;
+  fmReviewSeekHalf(pip);
+  const seek = pip.document.querySelector('.fm-seek');
+  for (const type of ['pointerdown', 'pointerup']) {
+    seek.dispatchEvent(new pip.MouseEvent(type, { clientX: 150, bubbles: true }));
+  }
+  player.classList.add('ad-showing');
+  state.total = 200;
+  document.dispatchEvent(new window.Event('volumechange'));
+  assert.deepEqual(state.seeks, [], 'não usar a duração anterior nem buscar durante o anúncio');
+  player.classList.remove('ad-showing');
+  document.dispatchEvent(new window.Event('volumechange'));
+  assert.deepEqual(state.seeks, [150]);
+});
+
+test('YouTube Music: duração positiva antes de iniciar o player ainda não libera a busca', async () => {
+  const { document, window, player, state, pip } = await fmLoadingTrack();
+  let status = -1;
+  player.getPlayerState = () => status;
+  fmReviewSeekHalf(pip);
+  state.total = 203;
+  document.dispatchEvent(new window.Event('volumechange'));
+  assert.deepEqual(state.seeks, [], 'o player ainda não iniciou após o anúncio');
+  fmReviewSeekHalf(pip);
+  assert.deepEqual(state.seeks, [], 'um novo clique também deve aguardar');
+  status = 3;
+  document.dispatchEvent(new window.Event('volumechange'));
+  assert.deepEqual(state.seeks, [], 'a faixa ainda está carregando');
+  status = 1;
+  state.total = 203.341;
+  document.dispatchEvent(new window.Event('volumechange'));
+  assert.deepEqual(state.seeks, [101.6705]);
+});
+
+test('YouTube Music: mudar o ID antes de carregar descarta a busca pendente', async () => {
+  const { document, window, state, media, player, pip } = await fmLoadingTrack();
+  fmReviewSeekHalf(pip);
+  player.getVideoData = () => ({ video_id: 'c' });
+  state.total = 180;
+  document.dispatchEvent(new window.Event('volumechange'));
+  assert.deepEqual(state.seeks, []);
+  assert.equal(media.currentTime, 250);
+});
+
+test('YouTube Music: fechar a janela com duração zero não deixa uma busca para a próxima abertura', async () => {
+  const { document, window, state, media, pip } = await fmLoadingTrack();
+  fmReviewSeekHalf(pip);
+  pip.close();
+  state.total = 180;
+  document.dispatchEvent(new window.CustomEvent('floatmini:active', { detail: 'true' }));
+  assert.deepEqual(state.seeks, []);
+  assert.equal(media.currentTime, 250);
 });
