@@ -2124,3 +2124,16 @@ test('YouTube Music: fechar a janela com duração zero não deixa uma busca par
   assert.deepEqual(state.seeks, []);
   assert.equal(media.currentTime, 250);
 });
+
+test('Prime Video: legenda fora do pai do <video> continua indo para a janela', async () => {
+  const html = `<div class="webPlayerSDKContainer">
+    <div class="rendererContainer"><video></video></div>
+    <div class="atvwebplayersdk-overlays-container"><span class="atvwebplayersdk-captions-text">Olá, mundo</span></div>
+  </div>`;
+  const page = loadPage({ url: 'https://www.primevideo.com/detail/x', html, active: true });
+  fakeMedia(page.document.querySelector('video'), { duration: 3000, currentTime: 10 });
+  const docPip = fakeDocumentPip(page.window);
+  assert.equal(await page.send({ action: 'TOGGLE_FLOAT' }), 'opened');
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(docPip.window.document.querySelector('.fm-captions').textContent, 'Olá, mundo');
+});
